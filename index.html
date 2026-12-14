@@ -118,6 +118,11 @@ option{background:#fff;color:#222}
 .win-btn:hover,.win-btn:focus-visible{border-color:var(--accent)}.win-btn:active{background:rgba(91,155,245,.32)}
 .last-game{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:18px;background:rgba(0,0,0,.16);border:1px solid var(--glassEdge)}
 .seat-faces{display:flex;flex-wrap:wrap;gap:12px;margin-top:6px}.seat-face{display:flex;align-items:center;gap:6px;font-weight:600}
+
+.win-btn.picked{background:rgba(91,155,245,.3);border-color:var(--accent);box-shadow:inset 0 0 0 2px var(--accent)}
+.win-btn.loses small{color:#ffd0d8}
+.confirm-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-top:10px;padding:12px;border-radius:18px;background:rgba(91,155,245,.14);border:1px solid var(--accent)}
+.confirm-actions{display:flex;gap:8px}.confirm-actions .btn{min-height:44px}
 </style></head>
 <body><div class="app"><header class="top"><div class="brand"><div class="mark">♠</div><div><h1>CONQUIÁN</h1><small>TABLE LEDGER</small></div></div><button class="pill" style="background:transparent;cursor:pointer" onclick="resetDemo()">SAMPLE DEMO · RESET</button></header><nav class="nav" id="nav"><button data-page="home" class="active">Overview</button><button data-page="lobbies">Lobbies</button><button data-page="debts">My debts</button><button data-page="history">History & reports</button></nav><main id="main"></main><div class="footer">DEMO MODE · Sample data is stored only in this browser. No real accounts or shared backend.</div></div><div id="modalRoot"></div><script>
 const $=s=>document.querySelector(s), money=n=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(n), esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -200,7 +205,7 @@ function confirmResetBalances(){let pairs=personalPairs().filter(x=>x.net);if(!p
 function resetBalances(){let today=localToday(),cleared=personalPairs().filter(x=>x.net).map(x=>({player:x.player,net:x.net}));
   db.debts.forEach(d=>{if((d.from===db.me||d.to===db.me)&&d.status==='confirmed'&&d.remaining>0){d.remaining=0;d.paidOn=today}});
   db.resets=(db.resets||[]).concat({id:crypto.randomUUID(),date:today,cleared});save();closeModal();render();toast('All balances reset to $0.')}
-function openLobby(id){activeLobbyId=id;resetEntry(id);page='lobbyDetail';render()}
+function openLobby(id){activeLobbyId=id;tapPick=null;resetEntry(id);page='lobbyDetail';render()}
 function resetDemo(){if(!confirm('Reset the demo to its original sample players and transactions? Your local demo changes will be cleared.'))return;db=JSON.parse(JSON.stringify(seed));save();resetEntry(null);page='home';render();toast('Sample demo restored.')}
 document.querySelectorAll('#nav button').forEach(b=>b.addEventListener('click',()=>go(b.dataset.page)));
 function showGameApproval(id){let g=db.games.find(x=>x.id===id);modal(`<h3>Game awaiting approval</h3><p>${esc(g.lobbyName)} · ${g.date}</p><div class="notice">Winner: <b>${esc(g.winner)}</b> · Viejito: <b>${g.mult}x</b> · Consecutive ties: <b>${g.ties}</b><br>Each loser owes <b>${money(g.amount)}</b>.</div><p class="small muted">Demo mode: use the controls below to simulate each participant's approval. Production accounts must authenticate separately.</p>${g.players.map(p=>`<div class="row" style="padding:7px 0"><span>${esc(p)}</span><button class="btn secondary" onclick="approveGame('${g.id}','${esc(p)}')" ${g.approvals.includes(p)?'disabled':''}>${g.approvals.includes(p)?'Approved':'Approve'}</button></div>`).join('')}<div class="small muted">${g.approvals.length}/4 approvals</div>`)}
@@ -260,6 +265,7 @@ function entryPanel(l){
 }
 /* Tap-the-winner (exploration): one scorekeeper per lobby records every game.
    Each player at the table who didn't win owes the winner the game amount. */
+let tapPick=null; // {lobby, winner} chosen but not yet confirmed
 function scorekeeper(l){return l.scorekeeper&&l.members.includes(l.scorekeeper)?l.scorekeeper:l.admin}
 function isScorekeeper(l){return !!l&&scorekeeper(l)===db.me}
 function tableOf(l){if(!l.table)l.table={seated:[],base:2,viejito:0,last:null};l.table.seated=l.table.seated.filter(p=>l.members.includes(p));return l.table}
@@ -274,14 +280,20 @@ function tapPanel(l){
   let seats=l.members.map((p,i)=>{let on=t.seated.includes(p);return `<button type="button" class="seat ${on?'on':''}" aria-pressed="${on}" onclick="toggleSeat('${l.id}',${i})"><span class="avatar">${initials(p)}</span><span>${esc(p===db.me?'You':firstName(p,l))}</span></button>`}).join('');
   let baseOpts='';for(let v=BASE_STEP;v<=BASE_MAX;v+=BASE_STEP)baseOpts+=`<option value="${v}" ${v===t.base?'selected':''}>$${v}</option>`;
   let vOpts='';for(let v=0;v<=VIEJITO_MAX;v++)vOpts+=`<option value="${v}" ${v===t.viejito?'selected':''}>${v}</option>`;
-  let winners=t.seated.map(p=>`<button type="button" class="win-btn" onclick="tapWinner('${l.id}',${l.members.indexOf(p)})" aria-label="${esc(p===db.me?'You':p)} won"><span class="avatar">${initials(p)}</span><b>${esc(p===db.me?'You':firstName(p,l))}</b><small>+${money(amt*(n-1))}</small></button>`).join('');
+  let pick=tapPick&&tapPick.lobby===l.id&&t.seated.includes(tapPick.winner)&&n>=2?tapPick.winner:null;if(!pick)tapPick=null;
+  let winners=t.seated.map(p=>`<button type="button" class="win-btn ${p===pick?'picked':''} ${pick&&p!==pick?'loses':''}" aria-pressed="${p===pick}" onclick="pickWinner('${l.id}',${l.members.indexOf(p)})" aria-label="${esc(p===db.me?'You':p)} won"><span class="avatar">${initials(p)}</span><b>${esc(p===db.me?'You':firstName(p,l))}</b><small>${pick&&p!==pick?'−'+money(amt):'+'+money(amt*(n-1))}</small></button>`).join('');
+  let losersTxt=pick?t.seated.filter(p=>p!==pick).map(p=>p===db.me?'You':firstName(p,l)):[];
+  let confirmBar=pick?`<div class="confirm-bar" id="confirmBar"><div><b>${esc(pick===db.me?'You win':firstName(pick,l)+' wins')}</b><div class="small">${esc(losersTxt.join(', '))} ${losersTxt.length===1&&losersTxt[0]!=='You'?'pays':'pay'} ${money(amt)}${losersTxt.length>1?' each':''}</div></div><div class="confirm-actions"><button class="btn outline" onclick="cancelPick()">Cancel</button><button class="btn" id="confirmWin" onclick="confirmWinner('${l.id}')">Confirm</button></div></div>`:'';
   return keeperRow+`<div class="row section"><b>Who's at the table?</b><span class="tag" id="seatCount">${n}/4 seated</span></div><div class="small muted" style="margin:3px 0 8px">Pick 2 to 4 players. They stay seated for the next game.</div><div class="seats">${seats}</div>
   <div class="stakes section popts"><label>Game<select id="tBase" onchange="setStake('${l.id}','base',this.value)">${baseOpts}</select></label><label>Viejito<select id="tVie" onchange="setStake('${l.id}','viejito',this.value)">${vOpts}</select></label><div class="small stake-note">Each loser pays <b>${money(amt)}</b></div></div>
-  ${n>=2?`<div class="section"><b>Who won? Tap the winner</b><div class="win-grid">${winners}</div></div>`:`<div class="empty section">Seat at least 2 players to record a game.</div>`}${last?`<div class="section">${lastHtml}</div>`:''}`;
+  ${n>=2?`<div class="section"><b>Who won? Tap the winner</b><div class="win-grid">${winners}</div>${confirmBar||'<div class="small muted" style="margin-top:6px">Tap the winner, then confirm.</div>'}</div>`:`<div class="empty section">Seat at least 2 players to record a game.</div>`}${last?`<div class="section">${lastHtml}</div>`:''}`;
 }
 function tapLobby(id){let l=db.lobbies.find(x=>x.id===id);if(!isScorekeeper(l)){toast('Only the scorekeeper can do that.');return null}return l}
 function toggleSeat(id,i){let l=tapLobby(id);if(!l)return;let p=l.members[i],t=tableOf(l);if(!p)return;if(t.seated.includes(p))t.seated=t.seated.filter(x=>x!==p);else if(t.seated.length>=4)return toast('A table holds up to 4 players.');else t.seated.push(p);save();render()}
 function setStake(id,k,v){let l=tapLobby(id);if(!l)return;let t=tableOf(l),n=Number(v);if(k==='base'&&n>=BASE_STEP&&n<=BASE_MAX)t.base=n;if(k==='viejito'&&n>=0&&n<=VIEJITO_MAX)t.viejito=n;save();render()}
+function pickWinner(id,i){let l=tapLobby(id);if(!l)return;let w=l.members[i];if(!w||!tableOf(l).seated.includes(w))return;tapPick=tapPick&&tapPick.lobby===id&&tapPick.winner===w?null:{lobby:id,winner:w};render()}
+function cancelPick(){tapPick=null;render()}
+function confirmWinner(id){let l=tapLobby(id);if(!l||!tapPick||tapPick.lobby!==id)return;let i=l.members.indexOf(tapPick.winner);tapPick=null;tapWinner(id,i)}
 function tapWinner(id,i){let l=tapLobby(id);if(!l)return;let t=tableOf(l),w=l.members[i];if(!w||!t.seated.includes(w)||t.seated.length<2)return toast('Seat at least 2 players first.');
   let losers=t.seated.filter(p=>p!==w),amount=pairAmount(t.base,t.viejito),now=new Date().toISOString(),g={id:crypto.randomUUID(),kind:'table',lobbyId:l.id,lobbyName:l.name,date:localToday(),recordedBy:db.me,players:[...t.seated],winner:w,base:t.base,viejito:t.viejito,amount,status:'approved',approvals:[db.me],createdAt:now,approvedAt:now};
   db.games.push(g);losers.forEach(p=>db.debts.push({id:crypto.randomUUID(),gameId:g.id,lobbyId:l.id,lobbyName:l.name,date:g.date,from:p,to:w,amount,remaining:amount,status:'confirmed',confirmations:[db.me]}));

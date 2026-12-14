@@ -42,7 +42,7 @@ with sync_playwright() as p:
     board=pg.locator('.board'); board.get_by_role('button',name='This week').click()
     before=pg.evaluate("weeklyStandings(db.lobbies.find(l=>l.id==='l1'),'this').rows.find(r=>r.player===db.me)?.w||0")
     pg.locator('.seat').nth(0).click(); pg.locator('.seat').nth(1).click()
-    pg.get_by_role('button',name='You won').click()
+    pg.get_by_role('button',name='You won').click(); pg.locator('#confirmWin').click()
     g=pg.evaluate("db.games[db.games.length-1]")
     check(g['kind']=='table' and g['date']==pg.evaluate('localToday()'), 'new result dated today automatically')
     me=pg.evaluate("weeklyStandings(db.lobbies.find(l=>l.id==='l1'),'this').rows.find(r=>r.player===db.me)")
