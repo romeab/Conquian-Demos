@@ -200,6 +200,10 @@ begin
   if (select count(distinct x ->> 'opponent') from jsonb_array_elements(p_results) x) <> v_count then
     raise exception 'Each opponent may appear only once';
   end if;
+  -- A loss means one player beat you: a "lost" result must be recorded on its own.
+  if v_count > 1 and exists(select 1 from jsonb_array_elements(p_results) x where x ->> 'result' = 'lost') then
+    raise exception 'When you lose, record only the player who beat you';
+  end if;
   for r in select * from jsonb_to_recordset(p_results) as x(opponent uuid, result text, base_cents integer, viejito integer) loop
     if r.opponent is null or r.opponent = v_me then raise exception 'Choose another player as the opponent'; end if;
     if r.result not in ('won','lost') then raise exception 'Result must be won or lost'; end if;

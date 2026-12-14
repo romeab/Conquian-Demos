@@ -48,15 +48,16 @@ reset role;
 
 -- ---------- recording results as Alex ----------
 set role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-00000000000a',false);
--- Ben: Alex lost, $4, 2 viejitos → Alex owes Ben $12
+-- Ben: Alex lost, $4, 2 viejitos → Alex owes Ben $12 (a loss is recorded on its own)
+insert into t.ids select 'batch1', id from unnest(public.record_results('10000000-0000-0000-0000-000000000001', current_date,
+ '[{"opponent":"00000000-0000-0000-0000-00000000000b","result":"lost","base_cents":400,"viejito":2}]'::jsonb)) as u(id);
 -- Carlos: Alex won, $2, 0 → Carlos owes $2
 -- Diego: Alex won, $6, 3 → Diego owes $24
-insert into t.ids select 'batch'||ord, id from unnest(public.record_results('10000000-0000-0000-0000-000000000001', current_date,
- '[{"opponent":"00000000-0000-0000-0000-00000000000b","result":"lost","base_cents":400,"viejito":2},
-   {"opponent":"00000000-0000-0000-0000-00000000000c","result":"won","base_cents":200,"viejito":0},
+insert into t.ids select 'batch'||(ord+1), id from unnest(public.record_results('10000000-0000-0000-0000-000000000001', current_date,
+ '[{"opponent":"00000000-0000-0000-0000-00000000000c","result":"won","base_cents":200,"viejito":0},
    {"opponent":"00000000-0000-0000-0000-00000000000d","result":"won","base_cents":600,"viejito":3}]'::jsonb)) with ordinality as u(id,ord);
-select t.ok((select count(*) from t.ids)=3, '3 results recorded in one call');
-select t.ok((select count(distinct batch_id) from public.game_results)=1, 'results share one batch');
+select t.ok((select count(*) from t.ids)=3, '1 loss + 2 wins recorded');
+select t.ok((select count(distinct batch_id) from public.game_results where id in (select v from t.ids where k in ('batch2','batch3')))=1, 'wins recorded together share one batch');
 select t.ok((select amount_cents from public.game_results where id=(select v from t.ids where k='batch1'))=1200, '$4 × (1+2) = $12');
 select t.ok((select winner_id from public.game_results where id=(select v from t.ids where k='batch1'))='00000000-0000-0000-0000-00000000000b', 'lost → opponent is winner');
 select t.ok((select loser_id from public.game_results where id=(select v from t.ids where k='batch2'))='00000000-0000-0000-0000-00000000000c', 'won → opponent is loser');
@@ -69,6 +70,8 @@ select t.ok((select array_agg(400*(1+v) order by v) from generate_series(0,3) v)
 select t.err($q$select public.record_results('10000000-0000-0000-0000-000000000001',current_date,'[]')$q$,'between 1 and 3','0 results rejected');
 select t.err($q$select public.record_results('10000000-0000-0000-0000-000000000001',current_date,'[{"opponent":"00000000-0000-0000-0000-00000000000b","result":"won","base_cents":200,"viejito":0},{"opponent":"00000000-0000-0000-0000-00000000000c","result":"won","base_cents":200,"viejito":0},{"opponent":"00000000-0000-0000-0000-00000000000d","result":"won","base_cents":200,"viejito":0},{"opponent":"00000000-0000-0000-0000-00000000000e","result":"won","base_cents":200,"viejito":0}]')$q$,'between 1 and 3','4 results rejected');
 select t.err($q$select public.record_results('10000000-0000-0000-0000-000000000001',current_date,'[{"opponent":"00000000-0000-0000-0000-00000000000b","result":"won","base_cents":200,"viejito":0},{"opponent":"00000000-0000-0000-0000-00000000000b","result":"lost","base_cents":200,"viejito":0}]')$q$,'only once','same opponent twice rejected');
+select t.err($q$select public.record_results('10000000-0000-0000-0000-000000000001',current_date,'[{"opponent":"00000000-0000-0000-0000-00000000000b","result":"lost","base_cents":200,"viejito":0},{"opponent":"00000000-0000-0000-0000-00000000000c","result":"won","base_cents":200,"viejito":0}]')$q$,'only the player who beat you','lost mixed with won rejected');
+select t.err($q$select public.record_results('10000000-0000-0000-0000-000000000001',current_date,'[{"opponent":"00000000-0000-0000-0000-00000000000b","result":"lost","base_cents":200,"viejito":0},{"opponent":"00000000-0000-0000-0000-00000000000c","result":"lost","base_cents":200,"viejito":0}]')$q$,'only the player who beat you','two losses in one call rejected');
 select t.err($q$select public.record_results('10000000-0000-0000-0000-000000000001',current_date,'[{"opponent":"00000000-0000-0000-0000-00000000000a","result":"won","base_cents":200,"viejito":0}]')$q$,'another player','self as opponent rejected');
 select t.err($q$select public.record_results('10000000-0000-0000-0000-000000000001',current_date,'[{"opponent":"00000000-0000-0000-0000-00000000000e","result":"won","base_cents":200,"viejito":0}]')$q$,'active member','non-member opponent rejected');
 select t.err($q$select public.record_results('10000000-0000-0000-0000-000000000001',current_date,'[{"opponent":"00000000-0000-0000-0000-00000000000b","result":"won","base_cents":300,"viejito":0}]')$q$,'$2 steps','odd amount rejected');
