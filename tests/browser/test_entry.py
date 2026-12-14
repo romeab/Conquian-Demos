@@ -18,6 +18,7 @@ with sync_playwright() as p:
     pg.goto(URL); pg.evaluate("localStorage.clear()"); pg.reload()
 
     check(pg.locator('.dash-welcome').count() == 1, 'dashboard renders')
+    pg.locator('details.attention summary').click()
     att = pg.locator('.dash-pending').all_inner_texts()
     check(any('Carlos Vega won' in t for t in att), 'legacy pending 4-player game still listed')
     check(any('Elena beat you' in t and 'Waiting on Elena' in t for t in att), 'sample pair record listed as waiting')
@@ -121,7 +122,7 @@ with sync_playwright() as p:
     names_nav = pg.locator('#nav button').all_inner_texts()
     check('Record game' not in names_nav and pg.locator('#nav button[data-page="game"]').count() == 0, 'no Record game tab')
     pg.locator('#nav button[data-page="home"]').click()
-    check('Wins' in pg.locator('.ytd-chart').inner_text() and pg.locator('.ytd-bar').count() == 3, 'YTD chart has wins/losses/net bars')
+    check('Wins' in pg.locator('.ytd-chart:not(.bal-chart)').inner_text() and pg.locator('.ytd-chart:not(.bal-chart) .ytd-bar').count() == 3, 'YTD chart has wins/losses/net bars')
     check('your balance' in pg.locator('.dash-welcome').inner_text().lower(), 'balance shown under the greeting')
     t=pg.locator('.dash-welcome').inner_text(); check('Record in a lobby' not in t and 'Review settlement' not in t, 'no Record / Review settlement buttons on main page')
     pg.evaluate("openLobby('l2')")
@@ -151,7 +152,8 @@ with sync_playwright() as p:
 
     # History + dashboard
     pg.locator('#nav button[data-page="history"]').click()
-    hist = pg.locator('table.table').inner_text()
+    gh = pg.locator('details.fold', has_text='Game history'); gh.locator('summary').click()
+    hist = gh.locator('table').inner_text()
     check('You beat Diego' in hist and 'Ben beat you' in hist and 'Carlos Vega won' in hist, 'history shows new and legacy rows')
     pg.locator('#nav button[data-page="home"]').click()
     pg.screenshot(path=OUT + '/dashboard.png', full_page=True)
