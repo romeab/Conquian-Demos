@@ -43,6 +43,7 @@ await supabase.rpc('withdraw_result', { p_result: id });            // recorder 
 | `dispute_result(result, reason)` | The opponent | `pending → disputed`; no debt |
 | `withdraw_result(result)` | The recorder | `pending/disputed → withdrawn` |
 | `reset_my_balances()` | Any signed-in player | "All paid · Reset balances": sets the caller's own open debts to $0, marks them paid today, logs the reset. Other players' debts and game results are untouched |
+| `weekly_leaderboard(lobby, week_start?)` | Active lobby member | Rank and player for the week (Mon–Sun, default: this week, Texas time), by net money won; no amounts returned |
 
 Direct inserts/updates on `game_results` and `debts` are blocked; these RPCs are the only write path.
 
@@ -54,7 +55,7 @@ Direct inserts/updates on `game_results` and `debts` are blocked; these RPCs are
 - Still to build: invite redemption, leave/remove member, moderator transfer, delegated access + audit tables, dispute corrections (`correction_of`), payment RPCs, weekly snapshots, leaderboard functions that return ranks without amounts, notifications, rate limits, and backups.
 
 ## Testing the SQL locally
-`tests/sql/` has a small stand-in for Supabase's `auth` schema and roles plus 56 checks (math, validation, who can confirm, privacy). With a local PostgreSQL 15+:
+`tests/sql/` has a small stand-in for Supabase's `auth` schema and roles plus 65 checks (math, validation, who can confirm, privacy). With a local PostgreSQL 15+:
 ```sh
 createdb cq_test
 psql -d cq_test -f tests/sql/00_mock_supabase.sql
@@ -63,7 +64,7 @@ psql -d cq_test -f tests/sql/10_tests.sql   # stops at the first FAIL; ends with
 ```
 
 ## Testing the app in a browser
-`tests/browser/` has 99 checks that drive the demo app (`index.html`) in headless Chromium at iPhone size (390×844): result entry, copy-on-win, the one-player LOST rule, confirm/dispute/withdraw, the Overview balance and YTD chart, My debts, and the balance reset. With Python 3:
+`tests/browser/` has 122 checks that drive the demo app (`index.html`) in headless Chromium at iPhone size (390×844): result entry, copy-on-win, the one-player LOST rule, confirm/dispute/withdraw, the Overview balance and YTD chart, My debts, the balance reset, and the lobby's weekly leaderboard. With Python 3:
 ```sh
 pip install playwright && playwright install chromium
 tests/browser/run_all.sh            # ends with "ALL BROWSER TESTS PASSED"
@@ -79,6 +80,7 @@ Screenshots go to `tests/browser/screenshots/` (not committed). Set `CHROMIUM_PA
 - Confirming one result never changes another result in the same batch.
 - Confirming twice cannot create a second debt.
 - Resetting balances clears only the caller's own debts; history and game results stay.
+- The weekly leaderboard shows ranks only, to lobby members only, and never reveals amounts or individual results.
 - A player cannot read another pair's results, debts or payments; signed-out users read nothing.
 - The moderator sees disputed results only, and cannot act on them yet.
 - A December debt remains open in January and keeps its original result/lobby.

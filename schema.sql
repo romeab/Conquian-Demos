@@ -275,6 +275,33 @@ begin
   return v_count;
 end; $$;
 
+-- Weekly leaderboard for one lobby: ranked by net money won (won − lost) in approved results,
+-- ties broken by more money won; equal on both = same rank. Returns rank and player only:
+-- amounts never leave the database, and members cannot read each other's results through it.
+-- Weeks run Monday–Sunday; the default week starts Monday 12:00 AM Texas time.
+create or replace function public.weekly_leaderboard(p_lobby uuid, p_week_start date default null)
+returns table(rank integer, player_id uuid, display_name text)
+language plpgsql stable security definer set search_path = '' as $$
+declare v_from date := coalesce(p_week_start, date_trunc('week', now() at time zone 'America/Chicago')::date);
+begin
+  if auth.uid() is null then raise exception 'Sign in required'; end if;
+  if not public.is_lobby_member(p_lobby) then raise exception 'Not an active member of this lobby'; end if;
+  if extract(isodow from v_from) <> 1 then raise exception 'Week must start on a Monday'; end if;
+  return query
+  with moves as (
+    select r.winner_id as uid, r.amount_cents as won, 0 as lost from public.game_results r
+     where r.lobby_id=p_lobby and r.status='approved' and r.played_on between v_from and v_from+6
+    union all
+    select r.loser_id, 0, r.amount_cents from public.game_results r
+     where r.lobby_id=p_lobby and r.status='approved' and r.played_on between v_from and v_from+6
+  ), totals as (
+    select uid, sum(won)-sum(lost) as net, sum(won) as won from moves group by uid
+  )
+  select (rank() over (order by t.net desc, t.won desc))::integer, t.uid, p.display_name
+    from totals t join public.profiles p on p.id=t.uid
+   order by 1, 3;
+end; $$;
+
 -- RLS: enable on every user-facing table.
 do $$ declare t text; begin
   foreach t in array array['profiles','lobbies','lobby_members','lobby_invites','game_results','debts','balance_resets','payments','payment_confirmations','payment_allocations'] loop
@@ -325,3 +352,5 @@ grant execute on function public.dispute_result(uuid,text) to authenticated;
 grant execute on function public.withdraw_result(uuid) to authenticated;
 revoke execute on function public.reset_my_balances() from public, anon;
 grant execute on function public.reset_my_balances() to authenticated;
+revoke execute on function public.weekly_leaderboard(uuid,date) from public, anon;
+grant execute on function public.weekly_leaderboard(uuid,date) to authenticated;

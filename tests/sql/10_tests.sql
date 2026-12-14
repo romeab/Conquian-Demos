@@ -165,10 +165,30 @@ set role authenticated; select set_config('request.jwt.claim.sub','00000000-0000
 select t.ok((select count(*) from public.balance_resets)=0, 'Ben cannot see Alex''s reset log');
 reset role;
 
+-- ---------- weekly leaderboard (rank + name only, members only) ----------
+-- Lobby 1 this week: Ben beat Alex $12 (approved), Alex beat Diego $24 (approved), Carlos result withdrawn.
+-- Net: Alex +12 (won 24), Ben +12 (won 12), Diego −24  → Alex 1, Ben 2, Diego 3.
+set role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-00000000000a',false);
+select t.ok((select array_agg(player_id order by rank) from public.weekly_leaderboard('10000000-0000-0000-0000-000000000001', date_trunc('week',current_date)::date))
+  = array['00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000000b','00000000-0000-0000-0000-00000000000d']::uuid[], 'ranked by net money won, ties by money won');
+select t.ok((select array_agg(rank order by rank) from public.weekly_leaderboard('10000000-0000-0000-0000-000000000001', date_trunc('week',current_date)::date))=array[1,2,3], 'ranks 1-2-3');
+select t.ok((select count(*) from information_schema.routines r join information_schema.parameters p using(specific_name)
+  where r.routine_name='weekly_leaderboard' and p.parameter_mode='OUT' and p.parameter_name ilike '%cent%')=0, 'leaderboard returns no amounts');
+select t.ok((select count(*) from public.weekly_leaderboard('10000000-0000-0000-0000-000000000001', date_trunc('week',current_date)::date - 7))=0, 'last week empty: only that week counts');
+select t.err($q$select * from public.weekly_leaderboard('10000000-0000-0000-0000-000000000002')$q$,'Not an active member','non-member cannot read a lobby leaderboard');
+select t.err($q$select * from public.weekly_leaderboard('10000000-0000-0000-0000-000000000001', date_trunc('week',current_date)::date + 1)$q$,'Monday','week must start on Monday');
+reset role;
+-- Diego (lobby 2 moderator) sees Ben ahead of Carlos without being able to read their result
+set role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-00000000000d',false);
+select t.ok((select array_agg(display_name order by rank) from public.weekly_leaderboard('10000000-0000-0000-0000-000000000002', date_trunc('week',current_date)::date))=array['Ben Ortiz','Carlos Vega'], 'member sees ranks for results they cannot read');
+select t.ok((select count(*) from public.game_results where id=(select v from t.ids where k='fam2'))=0, 'but still cannot read the Ben–Carlos result itself');
+reset role;
+
 -- anon can do nothing
 set role anon; select set_config('request.jwt.claim.sub','',false);
 select t.err($q$select public.record_results('10000000-0000-0000-0000-000000000001',current_date,'[{"opponent":"00000000-0000-0000-0000-00000000000b","result":"won","base_cents":200,"viejito":0}]')$q$,'permission denied','signed-out users cannot record');
 select t.ok((select count(*) from public.game_results)=0, 'signed-out users see no results');
 select t.err($q$select public.reset_my_balances()$q$,'permission denied','signed-out users cannot reset balances');
+select t.err($q$select * from public.weekly_leaderboard('10000000-0000-0000-0000-000000000001')$q$,'permission denied','signed-out users cannot read leaderboards');
 reset role;
 \echo ALL TESTS PASSED
