@@ -33,6 +33,7 @@ with sync_playwright() as p:
     rows=pg.locator('.board-list li').all_inner_texts()
     check(len(rows)>0 and pg.locator('.board-list li.top').count()>=1, f'last week standings {rows}')
     check('$' not in pg.locator('.board').inner_text(), 'leaderboard shows no money amounts')
+    check(not any(' W' in r or ' L' in r.split('\n')[-1][-2:] for r in rows) and pg.locator('.board-wl').count()==0, 'rows show only rank and name')
     st=pg.evaluate("weeklyStandings(db.lobbies.find(l=>l.id==='l1'),'last').rows.filter(r=>r.w+r.l)")
     check(all(st[i]['net']>st[i+1]['net'] or (st[i]['net']==st[i+1]['net'] and st[i]['won']>=st[i+1]['won']) for i in range(len(st)-1)), f"ranked by net money won {[(r['player'],r['net'],r['rank']) for r in st]}")
     check(all(r['net']==r['won']-r['lost'] for r in st), 'net = won - lost')
