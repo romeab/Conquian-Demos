@@ -152,7 +152,8 @@ with sync_playwright() as p:
 
     # History + dashboard
     pg.locator('#nav button[data-page="history"]').click()
-    hist = pg.locator('table.table').inner_text()
+    gh = pg.locator('details.fold', has_text='Game history'); gh.locator('summary').click()
+    hist = gh.locator('table').inner_text()
     check('You beat Diego' in hist and 'Ben beat you' in hist and 'Carlos Vega won' in hist, 'history shows new and legacy rows')
     pg.locator('#nav button[data-page="home"]').click()
     pg.screenshot(path=OUT + '/dashboard.png', full_page=True)

@@ -64,7 +64,7 @@ psql -d cq_test -f tests/sql/10_tests.sql   # stops at the first FAIL; ends with
 ```
 
 ## Testing the app in a browser
-`tests/browser/` has 137 checks that drive the demo app (`index.html`) in headless Chromium at iPhone size (390×844): result entry, copy-on-win, the one-player LOST rule, confirm/dispute/withdraw, the Overview balance and YTD chart, My debts, the balance reset, the lobby's weekly leaderboard, and the Overview balances chart. With Python 3:
+`tests/browser/` has 159 checks that drive the demo app (`index.html`) in headless Chromium at iPhone size (390×844): result entry, copy-on-win, the one-player LOST rule, confirm/dispute/withdraw, the Overview balance and YTD chart, My debts, the balance reset, the lobby's weekly leaderboard, the Overview balances chart, and the History stats and week comparison. With Python 3:
 ```sh
 pip install playwright && playwright install chromium
 tests/browser/run_all.sh            # ends with "ALL BROWSER TESTS PASSED"
