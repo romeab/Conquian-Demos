@@ -110,17 +110,6 @@ create table public.balance_resets (
   created_at timestamptz not null default now()
 );
 
-create table public.weekly_settlements (
-  id uuid primary key default gen_random_uuid(),
-  user_id uuid not null references public.profiles(id),
-  week_start date not null,
-  week_end date not null,
-  status text not null default 'reviewed' check(status in ('reviewed','closed')),
-  initiated_at timestamptz not null default now(),
-  closed_at timestamptz,
-  check(week_end = week_start + 6),
-  unique(user_id,week_start)
-);
 create table public.payments (
   id uuid primary key default gen_random_uuid(),
   payer_id uuid not null references public.profiles(id),
@@ -288,7 +277,7 @@ end; $$;
 
 -- RLS: enable on every user-facing table.
 do $$ declare t text; begin
-  foreach t in array array['profiles','lobbies','lobby_members','lobby_invites','game_results','debts','balance_resets','weekly_settlements','payments','payment_confirmations','payment_allocations'] loop
+  foreach t in array array['profiles','lobbies','lobby_members','lobby_invites','game_results','debts','balance_resets','payments','payment_confirmations','payment_allocations'] loop
     execute format('alter table public.%I enable row level security',t);
   end loop;
 end $$;
@@ -313,7 +302,6 @@ create policy result_read_parties on public.game_results for select using(auth.u
 create policy result_read_admin_disputes on public.game_results for select using(status='disputed' and public.is_lobby_admin(lobby_id));
 create policy debt_read_parties_only on public.debts for select using(auth.uid() in (debtor_id,creditor_id));
 create policy balance_reset_read_self on public.balance_resets for select using(user_id=auth.uid());
-create policy weekly_settlement_self on public.weekly_settlements for all using(user_id=auth.uid()) with check(user_id=auth.uid());
 create policy payment_read_parties on public.payments for select using(auth.uid() in (payer_id,payee_id));
 create policy payment_create_payer on public.payments for insert with check(payer_id=auth.uid() and status='awaiting_confirmation');
 create policy payment_confirmation_read_parties on public.payment_confirmations for select using(public.is_payment_party(payment_id));

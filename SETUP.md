@@ -7,7 +7,7 @@
 - Integer-cent amounts: `amount = base × (1 + Viejito)`, base $2–$100 in $2 steps, Viejito 0–3.
 - A debt is created only when the other player confirms, and only for that pair.
 - Result and debt details are private to the two players. The lobby moderator can also see *disputed* results in their lobby.
-- Weekly settlement and payment records, with original debts retained across lobbies/years.
+- Payment records and balance resets (each player resets only their own balances), with original debts retained across lobbies/years.
 
 ## Create the project
 1. Create a Supabase project at https://supabase.com/.
