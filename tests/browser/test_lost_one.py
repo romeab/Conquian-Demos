@@ -23,7 +23,7 @@ with sync_playwright() as p:
     check(pg.locator('.member-select.locked').count()==3, 'other players are locked')
     pg.screenshot(path=OUT+'/lost_one_player.png',full_page=True)
     # 2. picking another player while LOST is refused
-    sel.nth(0).click(force=True)
+    sel.nth(0).dispatch_event('click')
     check(picked()==['Carlos Vega'], 'cannot add Ben while LOST')
     check('Only one player can be selected' in toast(), f'toast on refused pick: {toast()!r}')
     # 3. undo LOST unlocks

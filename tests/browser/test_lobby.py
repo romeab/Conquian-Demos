@@ -13,7 +13,7 @@ with sync_playwright() as p:
     # date option removed; results are dated today
     check(pg.locator('#entryDate').count()==0 and pg.locator('input[type=date]').count()==0, 'no date field in the lobby')
     # activity is collapsible, closed by default
-    act=pg.locator('details.fold')
+    act=pg.locator('details.fold:not(.board)')
     check(act.count()==1 and act.get_attribute('open') is None, 'lobby activity starts collapsed')
     check(not act.locator('.dash-item').first.is_visible(), 'activity items hidden while collapsed')
     act.locator('summary').click()
@@ -23,14 +23,19 @@ with sync_playwright() as p:
     # leaderboard
     board=pg.locator('.board')
     check(board.count()==1 and 'Weekly leaderboard' in board.inner_text(), 'weekly leaderboard shown in lobby')
+    check(board.get_attribute('open') is None and not board.locator('.segs').is_visible(), 'leaderboard starts collapsed')
+    board.locator('summary').click()
+    check(board.locator('.segs').is_visible(), 'tapping opens the leaderboard')
     rng=pg.evaluate("weekRange('this')")
     check(pg.evaluate(f"new Date('{rng[0]}T12:00:00Z').getUTCDay()")==1 and pg.evaluate(f"new Date('{rng[1]}T12:00:00Z').getUTCDay()")==0, f'week runs Monday–Sunday {rng}')
     board.get_by_role('button',name='Last week').click()
+    check(pg.locator('.board').get_attribute('open') is not None, 'leaderboard stays open when switching weeks')
     rows=pg.locator('.board-list li').all_inner_texts()
     check(len(rows)>0 and pg.locator('.board-list li.top').count()>=1, f'last week standings {rows}')
     check('$' not in pg.locator('.board').inner_text(), 'leaderboard shows no money amounts')
     st=pg.evaluate("weeklyStandings(db.lobbies.find(l=>l.id==='l1'),'last').rows.filter(r=>r.w+r.l)")
-    check(all(st[i]['w']>st[i+1]['w'] or (st[i]['w']==st[i+1]['w'] and st[i]['l']<=st[i+1]['l']) for i in range(len(st)-1)), 'sorted by wins, then fewer losses')
+    check(all(st[i]['net']>st[i+1]['net'] or (st[i]['net']==st[i+1]['net'] and st[i]['won']>=st[i+1]['won']) for i in range(len(st)-1)), f"ranked by net money won {[(r['player'],r['net'],r['rank']) for r in st]}")
+    check(all(r['net']==r['won']-r['lost'] for r in st), 'net = won - lost')
     pg.screenshot(path=OUT+'/lobby_board_last.png',full_page=True)
     # this week: record + approve a game, board updates
     board=pg.locator('.board'); board.get_by_role('button',name='This week').click()
@@ -41,7 +46,9 @@ with sync_playwright() as p:
     check(pg.evaluate("weeklyStandings(db.lobbies.find(l=>l.id==='l1'),'this').rows.find(r=>r.player===db.me)?.w||0")==before, 'pending result not counted')
     pg.locator(f'.rec[data-rec="{g["id"]}"] .btn.secondary').click(); pg.evaluate("closeModal()")
     me=pg.evaluate("weeklyStandings(db.lobbies.find(l=>l.id==='l1'),'this').rows.find(r=>r.player===db.me)")
-    check(me['w']==before+1 and me['rank']==1, f'approved win counts this week {me}')
+    check(me['w']==before+1 and me['rank']==1 and me['net']==2, f'approved $2 win counts this week {me}')
+    check('Leader: Alex' in pg.locator('.board summary').inner_text(), 'collapsed summary names the leader')
+    check('$' not in pg.locator('.board').inner_text(), 'no money shown this week either')
     check('(you)' in pg.locator('.board-list li.top').inner_text(), 'board marks you')
     ranks=[int(t.split('\n')[0]) for t in pg.locator('.board-list li').all_inner_texts()]
     check(ranks==sorted(ranks) and ranks[0]==1 and all(r<=i+1 for i,r in enumerate(ranks)), f'ranks count only players who played {ranks}')
