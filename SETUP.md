@@ -7,7 +7,7 @@
 - Integer-cent amounts: `amount = base × (1 + Viejito)`, base $2–$100 in $2 steps, Viejito 0–3.
 - A debt is created only when the other player confirms, and only for that pair.
 - Result and debt details are private to the two players. The lobby moderator can also see *disputed* results in their lobby.
-- Weekly settlement and payment records, with original debts retained across lobbies/years.
+- Payment records and balance resets (each player resets only their own balances), with original debts retained across lobbies/years.
 
 ## Create the project
 1. Create a Supabase project at https://supabase.com/.
@@ -42,6 +42,7 @@ await supabase.rpc('withdraw_result', { p_result: id });            // recorder 
 | `confirm_result(result)` | The opponent | `pending → approved`; inserts one debt loser → winner |
 | `dispute_result(result, reason)` | The opponent | `pending → disputed`; no debt |
 | `withdraw_result(result)` | The recorder | `pending/disputed → withdrawn` |
+| `reset_my_balances()` | Any signed-in player | "All paid · Reset balances": sets the caller's own open debts to $0, marks them paid today, logs the reset. Other players' debts and game results are untouched |
 
 Direct inserts/updates on `game_results` and `debts` are blocked; these RPCs are the only write path.
 
@@ -53,7 +54,7 @@ Direct inserts/updates on `game_results` and `debts` are blocked; these RPCs are
 - Still to build: invite redemption, leave/remove member, moderator transfer, delegated access + audit tables, dispute corrections (`correction_of`), payment RPCs, weekly snapshots, leaderboard functions that return ranks without amounts, notifications, rate limits, and backups.
 
 ## Testing the SQL locally
-`tests/sql/` has a small stand-in for Supabase's `auth` schema and roles plus 47 checks (math, validation, who can confirm, privacy). With a local PostgreSQL 15+:
+`tests/sql/` has a small stand-in for Supabase's `auth` schema and roles plus 56 checks (math, validation, who can confirm, privacy). With a local PostgreSQL 15+:
 ```sh
 createdb cq_test
 psql -d cq_test -f tests/sql/00_mock_supabase.sql
@@ -68,6 +69,7 @@ psql -d cq_test -f tests/sql/10_tests.sql   # stops at the first FAIL; ends with
 - Only the opponent can confirm or dispute; only the recorder can withdraw.
 - Confirming one result never changes another result in the same batch.
 - Confirming twice cannot create a second debt.
+- Resetting balances clears only the caller's own debts; history and game results stay.
 - A player cannot read another pair's results, debts or payments; signed-out users read nothing.
 - The moderator sees disputed results only, and cannot act on them yet.
 - A December debt remains open in January and keeps its original result/lobby.

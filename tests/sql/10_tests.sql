@@ -144,9 +144,31 @@ select public.confirm_result((select v from t.ids where k='batch3'));
 reset role;
 select t.ok((select count(*) from public.debts)=2 and exists(select 1 from public.debts where debtor_id='00000000-0000-0000-0000-00000000000d' and creditor_id='00000000-0000-0000-0000-00000000000a' and original_cents=2400), 'Diego confirms later → Diego → Alex $24');
 
+-- ---------- reset my balances (each player resets only their own) ----------
+set role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-00000000000b',false);
+insert into t.ids select 'fam2', id from unnest(public.record_results('10000000-0000-0000-0000-000000000002',current_date,
+ '[{"opponent":"00000000-0000-0000-0000-00000000000c","result":"won","base_cents":400,"viejito":0}]'::jsonb)) as u(id);
+reset role;
+set role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-00000000000c',false);
+select public.confirm_result((select v from t.ids where k='fam2'));   -- Carlos → Ben $4, Alex not involved
+reset role;
+set role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-00000000000a',false);
+select t.ok(public.reset_my_balances()=2, 'Alex resets: his 2 open debts cleared');
+select t.ok((select bool_and(remaining_cents=0 and paid_on=current_date) from public.debts), 'Alex''s debts now $0, marked paid today');
+select t.ok((select count(*) from public.debts)=2, 'debt records kept after reset');
+select t.ok((select count(*) from public.balance_resets)=1, 'reset logged for Alex');
+select t.err($q$update public.debts set remaining_cents=0$q$,'permission denied','direct debt update still blocked');
+reset role;
+select t.ok((select remaining_cents from public.debts where debtor_id='00000000-0000-0000-0000-00000000000c' and creditor_id='00000000-0000-0000-0000-00000000000b')>0, 'Carlos → Ben debt untouched by Alex''s reset');
+select t.ok((select count(*) from public.game_results where status='approved')=3, 'game results unchanged by reset');
+set role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-00000000000b',false);
+select t.ok((select count(*) from public.balance_resets)=0, 'Ben cannot see Alex''s reset log');
+reset role;
+
 -- anon can do nothing
 set role anon; select set_config('request.jwt.claim.sub','',false);
 select t.err($q$select public.record_results('10000000-0000-0000-0000-000000000001',current_date,'[{"opponent":"00000000-0000-0000-0000-00000000000b","result":"won","base_cents":200,"viejito":0}]')$q$,'permission denied','signed-out users cannot record');
 select t.ok((select count(*) from public.game_results)=0, 'signed-out users see no results');
+select t.err($q$select public.reset_my_balances()$q$,'permission denied','signed-out users cannot reset balances');
 reset role;
 \echo ALL TESTS PASSED
