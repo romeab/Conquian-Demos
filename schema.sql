@@ -1,11 +1,21 @@
 -- CONQUIÁN TABLE LEDGER — Supabase/Postgres foundation
 -- Apply in a NEW Supabase project's SQL Editor. Review with a security-minded
 -- engineer before handling real financial records.
+--
+-- Transaction model (one-on-one results):
+--   A player records 1–3 results at once, one per opponent. Each result is its own
+--   row with its own confirm / dispute lifecycle.
+--     "−" (lost)  → the recorder owes the opponent
+--     "+" (won)   → the opponent owes the recorder
+--   amount_cents = base_cents × (1 + viejito), base $2–$100 in $2 steps, viejito 0–3.
+--   Example: $4 game with 2 viejitos → $12.
+--   Only the opponent can confirm or dispute. Confirming creates exactly one debt
+--   for that pair; nothing waits on any other result.
 create extension if not exists pgcrypto;
 
 create type public.lobby_role as enum ('admin','member');
-create type public.game_status as enum ('pending','disputed','approved','cancelled');
-create type public.debt_status as enum ('awaiting_confirmation','confirmed','disputed','void');
+create type public.result_status as enum ('pending','approved','disputed','withdrawn');
+create type public.debt_status as enum ('confirmed','void');
 create type public.payment_status as enum ('awaiting_confirmation','confirmed','disputed','cancelled');
 
 create table public.profiles (
@@ -28,7 +38,7 @@ create table public.lobby_members (
   left_at timestamptz,
   primary key (lobby_id,user_id)
 );
--- A lobby creator becomes its administrator automatically.
+-- A lobby creator becomes its administrator (moderator) automatically.
 create or replace function public.add_lobby_creator_as_admin()
 returns trigger language plpgsql security definer set search_path = '' as $$
 begin
@@ -50,56 +60,43 @@ create table public.lobby_invites (
   created_at timestamptz not null default now()
 );
 
-create table public.games (
+-- One row per recorder–opponent result. batch_id groups the 1–3 results that were
+-- submitted together, for display only; it has no effect on approval.
+create table public.game_results (
   id uuid primary key default gen_random_uuid(),
+  batch_id uuid not null,
   lobby_id uuid not null references public.lobbies(id),
   played_on date not null,
-  submitted_by uuid not null references public.profiles(id),
+  recorded_by uuid not null references public.profiles(id),
+  opponent_id uuid not null references public.profiles(id),
   winner_id uuid not null references public.profiles(id),
-  consecutive_ties integer not null check(consecutive_ties between 0 and 100),
-  viejito_multiplier integer not null check(viejito_multiplier between 1 and 4),
-  base_each_cents integer generated always as ((200 + 200 * consecutive_ties) * viejito_multiplier) stored,
-  status public.game_status not null default 'pending',
-  dispute_reason text,
-  correction_of uuid references public.games(id),
-  approved_at timestamptz,
-  created_at timestamptz not null default now()
-);
-create table public.game_participants (
-  game_id uuid not null references public.games(id) on delete cascade,
-  user_id uuid not null references public.profiles(id),
-  primary key(game_id,user_id)
-);
-create table public.game_approvals (
-  game_id uuid not null references public.games(id) on delete cascade,
-  user_id uuid not null references public.profiles(id),
-  approved boolean not null,
-  approved_at timestamptz not null default now(),
-  primary key(game_id,user_id)
+  loser_id uuid not null references public.profiles(id),
+  base_cents integer not null check(base_cents between 200 and 10000 and base_cents % 200 = 0),
+  viejito integer not null default 0 check(viejito between 0 and 3),
+  amount_cents integer generated always as (base_cents * (1 + viejito)) stored,
+  status public.result_status not null default 'pending',
+  dispute_reason text check(length(dispute_reason) <= 500),
+  correction_of uuid references public.game_results(id),
+  created_at timestamptz not null default now(),
+  decided_at timestamptz,
+  check(recorded_by <> opponent_id),
+  check(winner_id <> loser_id),
+  check((winner_id = recorded_by and loser_id = opponent_id) or (winner_id = opponent_id and loser_id = recorded_by))
 );
 
+-- A debt exists only once both players have agreed on a result.
 create table public.debts (
   id uuid primary key default gen_random_uuid(),
-  game_id uuid not null references public.games(id),
+  result_id uuid not null unique references public.game_results(id),
   lobby_id uuid not null references public.lobbies(id),
   debtor_id uuid not null references public.profiles(id),
   creditor_id uuid not null references public.profiles(id),
   original_cents integer not null check(original_cents > 0),
   remaining_cents integer not null check(remaining_cents >= 0 and remaining_cents <= original_cents),
-  status public.debt_status not null default 'awaiting_confirmation',
-  disputed_by uuid references public.profiles(id),
-  dispute_reason text,
-  confirmed_at timestamptz,
-  created_at timestamptz not null default now(),
-  check(debtor_id <> creditor_id),
-  unique(game_id,debtor_id)
-);
-create table public.debt_confirmations (
-  debt_id uuid not null references public.debts(id) on delete cascade,
-  user_id uuid not null references public.profiles(id),
-  confirmed boolean not null,
+  status public.debt_status not null default 'confirmed',
   confirmed_at timestamptz not null default now(),
-  primary key(debt_id,user_id)
+  created_at timestamptz not null default now(),
+  check(debtor_id <> creditor_id)
 );
 
 create table public.weekly_settlements (
@@ -140,9 +137,11 @@ create table public.payment_allocations (
   primary key(payment_id,debt_id)
 );
 
-create index games_lobby_date_idx on public.games(lobby_id,played_on desc);
+create index results_lobby_date_idx on public.game_results(lobby_id,played_on desc);
+create index results_recorder_idx on public.game_results(recorded_by,status);
+create index results_opponent_idx on public.game_results(opponent_id,status);
+create index results_batch_idx on public.game_results(batch_id);
 create index debts_pair_idx on public.debts(debtor_id,creditor_id,status);
-create index debts_game_idx on public.debts(game_id);
 create index payments_pair_idx on public.payments(payer_id,payee_id,status);
 
 -- Create a profile automatically for each newly registered Auth user.
@@ -166,10 +165,6 @@ create or replace function public.is_lobby_admin(p_lobby uuid)
 returns boolean language sql stable security definer set search_path = '' as $$
   select exists(select 1 from public.lobby_members m where m.lobby_id=p_lobby and m.user_id=auth.uid() and m.role='admin' and m.left_at is null);
 $$;
-create or replace function public.is_game_participant(p_game uuid)
-returns boolean language sql stable security definer set search_path = '' as $$
-  select exists(select 1 from public.game_participants p where p.game_id=p_game and p.user_id=auth.uid());
-$$;
 create or replace function public.is_debt_party(p_debt uuid)
 returns boolean language sql stable security definer set search_path = '' as $$
   select exists(select 1 from public.debts d where d.id=p_debt and auth.uid() in (d.debtor_id,d.creditor_id));
@@ -178,114 +173,133 @@ create or replace function public.is_payment_party(p_payment uuid)
 returns boolean language sql stable security definer set search_path = '' as $$
   select exists(select 1 from public.payments p where p.id=p_payment and auth.uid() in (p.payer_id,p.payee_id));
 $$;
+create or replace function public.shares_result_with(p_user uuid)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select exists(select 1 from public.game_results r where (r.recorded_by=auth.uid() and r.opponent_id=p_user) or (r.opponent_id=auth.uid() and r.recorded_by=p_user));
+$$;
 
--- Create a game and its four participants atomically. This prevents a half-created
--- game or a participant list that changes between validation and insertion.
-create or replace function public.create_game(
-  p_lobby uuid, p_played_on date, p_winner uuid,
-  p_consecutive_ties integer, p_viejito_multiplier integer, p_players uuid[]
-) returns uuid language plpgsql security definer set search_path = '' as $$
-declare v_game uuid; v_unique_count integer;
+-- Record 1–3 results in one transaction. p_results is a JSON array of
+--   {"opponent": "<uuid>", "result": "won" | "lost", "base_cents": 400, "viejito": 2}
+-- "result" is from the caller's point of view. Returns the new result ids in order.
+create or replace function public.record_results(p_lobby uuid, p_played_on date, p_results jsonb)
+returns uuid[] language plpgsql security definer set search_path = '' as $$
+declare
+  v_me uuid := auth.uid();
+  v_batch uuid := gen_random_uuid();
+  v_ids uuid[] := '{}';
+  v_id uuid;
+  v_count integer;
+  r record;
 begin
+  if v_me is null then raise exception 'Sign in required'; end if;
   if not public.is_lobby_member(p_lobby) then raise exception 'Not an active member of this lobby'; end if;
-  if coalesce(array_length(p_players,1),0) <> 4 then raise exception 'Exactly four participants are required'; end if;
-  select count(distinct x) into v_unique_count from unnest(p_players) x;
-  if v_unique_count <> 4 then raise exception 'Participants must be four distinct accounts'; end if;
-  if not (p_winner = any(p_players)) then raise exception 'Winner must be one of the four participants'; end if;
-  if p_consecutive_ties < 0 or p_consecutive_ties > 100 then raise exception 'Invalid tie count'; end if;
-  if p_viejito_multiplier not between 1 and 4 then raise exception 'Invalid Viejito multiplier'; end if;
-  if exists(select 1 from unnest(p_players) x where not exists(select 1 from public.lobby_members m where m.lobby_id=p_lobby and m.user_id=x and m.left_at is null)) then
-    raise exception 'Every participant must be an active lobby member';
+  if p_played_on is null or p_played_on > current_date + 1 or p_played_on < current_date - 366 then raise exception 'Invalid game date'; end if;
+  if jsonb_typeof(p_results) <> 'array' then raise exception 'Results must be a JSON array'; end if;
+  v_count := jsonb_array_length(p_results);
+  if v_count < 1 or v_count > 3 then raise exception 'Record between 1 and 3 results at a time'; end if;
+  if (select count(distinct x ->> 'opponent') from jsonb_array_elements(p_results) x) <> v_count then
+    raise exception 'Each opponent may appear only once';
   end if;
-  insert into public.games(lobby_id,played_on,submitted_by,winner_id,consecutive_ties,viejito_multiplier)
-  values(p_lobby,p_played_on,auth.uid(),p_winner,p_consecutive_ties,p_viejito_multiplier) returning id into v_game;
-  insert into public.game_participants(game_id,user_id) select v_game,x from unnest(p_players) x;
-  return v_game;
+  for r in select * from jsonb_to_recordset(p_results) as x(opponent uuid, result text, base_cents integer, viejito integer) loop
+    if r.opponent is null or r.opponent = v_me then raise exception 'Choose another player as the opponent'; end if;
+    if r.result not in ('won','lost') then raise exception 'Result must be won or lost'; end if;
+    if r.base_cents is null or r.base_cents < 200 or r.base_cents > 10000 or r.base_cents % 200 <> 0 then raise exception 'Game amount must be $2–$100 in $2 steps'; end if;
+    if r.viejito is null or r.viejito not between 0 and 3 then raise exception 'Viejito must be 0–3'; end if;
+    if not exists(select 1 from public.lobby_members m where m.lobby_id=p_lobby and m.user_id=r.opponent and m.left_at is null) then
+      raise exception 'Every opponent must be an active member of this lobby';
+    end if;
+    insert into public.game_results(batch_id,lobby_id,played_on,recorded_by,opponent_id,winner_id,loser_id,base_cents,viejito)
+    values(v_batch,p_lobby,p_played_on,v_me,r.opponent,
+           case when r.result='won' then v_me else r.opponent end,
+           case when r.result='won' then r.opponent else v_me end,
+           r.base_cents,r.viejito)
+    returning id into v_id;
+    v_ids := v_ids || v_id;
+  end loop;
+  return v_ids;
 end; $$;
 
--- Atomic game approval: only one of the four named participants may approve
--- their own submission. Debts are inserted only after all four approve.
-create or replace function public.approve_game(p_game uuid)
-returns void language plpgsql security definer set search_path = '' as $$
-declare v_game public.games%rowtype; v_count integer; v_participants integer;
+-- The opponent confirms. Creates exactly one debt (loser → winner) for this result.
+create or replace function public.confirm_result(p_result uuid)
+returns uuid language plpgsql security definer set search_path = '' as $$
+declare v public.game_results%rowtype; v_debt uuid;
 begin
-  select * into v_game from public.games where id=p_game for update;
-  if not found or not public.is_game_participant(p_game) then raise exception 'Not an eligible game participant'; end if;
-  if v_game.status <> 'pending' then raise exception 'Game is not awaiting approval'; end if;
-  insert into public.game_approvals(game_id,user_id,approved)
-  values(p_game,auth.uid(),true)
-  on conflict(game_id,user_id) do update set approved=true,approved_at=now();
-  select count(*) into v_participants from public.game_participants where game_id=p_game;
-  select count(*) into v_count from public.game_approvals where game_id=p_game and approved=true;
-  if v_participants <> 4 then raise exception 'A game must have exactly four participants'; end if;
-  if not exists(select 1 from public.game_participants where game_id=p_game and user_id=v_game.winner_id) then raise exception 'Winner must be a participant'; end if;
-  if v_count=4 then
-    update public.games set status='approved',approved_at=now() where id=p_game;
-    insert into public.debts(game_id,lobby_id,debtor_id,creditor_id,original_cents,remaining_cents)
-    select p_game,v_game.lobby_id,p.user_id,v_game.winner_id,v_game.base_each_cents,v_game.base_each_cents
-    from public.game_participants p where p.game_id=p_game and p.user_id<>v_game.winner_id
-    on conflict(game_id,debtor_id) do nothing;
-  end if;
+  select * into v from public.game_results where id=p_result for update;
+  if not found or v.opponent_id is distinct from auth.uid() then raise exception 'Only the other player can confirm this result'; end if;
+  if v.status <> 'pending' then raise exception 'Result is not awaiting confirmation'; end if;
+  update public.game_results set status='approved',decided_at=now() where id=p_result;
+  insert into public.debts(result_id,lobby_id,debtor_id,creditor_id,original_cents,remaining_cents)
+  values(p_result,v.lobby_id,v.loser_id,v.winner_id,v.amount_cents,v.amount_cents)
+  returning id into v_debt;
+  return v_debt;
 end; $$;
 
--- Debt parties must both confirm. A negative response flags the debt disputed.
-create or replace function public.confirm_debt(p_debt uuid,p_confirm boolean,p_reason text default null)
+-- The opponent disputes. No debt is created.
+create or replace function public.dispute_result(p_result uuid, p_reason text default null)
 returns void language plpgsql security definer set search_path = '' as $$
-declare v public.debts%rowtype; v_count integer;
+declare v public.game_results%rowtype;
 begin
-  select * into v from public.debts where id=p_debt for update;
-  if not found or auth.uid() not in (v.debtor_id,v.creditor_id) then raise exception 'Not a party to this debt'; end if;
-  if v.status not in ('awaiting_confirmation','disputed') then raise exception 'Debt cannot be confirmed in its current state'; end if;
-  insert into public.debt_confirmations(debt_id,user_id,confirmed) values(p_debt,auth.uid(),p_confirm)
-  on conflict(debt_id,user_id) do update set confirmed=excluded.confirmed,confirmed_at=now();
-  if not p_confirm then
-    update public.debts set status='disputed',disputed_by=auth.uid(),dispute_reason=left(p_reason,500) where id=p_debt;
-  else
-    select count(*) into v_count from public.debt_confirmations where debt_id=p_debt and confirmed=true;
-    if v_count=2 then update public.debts set status='confirmed',confirmed_at=now() where id=p_debt; end if;
-  end if;
+  select * into v from public.game_results where id=p_result for update;
+  if not found or v.opponent_id is distinct from auth.uid() then raise exception 'Only the other player can dispute this result'; end if;
+  if v.status <> 'pending' then raise exception 'Result is not awaiting confirmation'; end if;
+  update public.game_results set status='disputed',dispute_reason=left(p_reason,500),decided_at=now() where id=p_result;
+end; $$;
+
+-- The recorder withdraws a pending or disputed result. Approved results cannot be withdrawn.
+create or replace function public.withdraw_result(p_result uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+declare v public.game_results%rowtype;
+begin
+  select * into v from public.game_results where id=p_result for update;
+  if not found or v.recorded_by is distinct from auth.uid() then raise exception 'Only the player who recorded this result can withdraw it'; end if;
+  if v.status not in ('pending','disputed') then raise exception 'Only pending or disputed results can be withdrawn'; end if;
+  update public.game_results set status='withdrawn',decided_at=now() where id=p_result;
 end; $$;
 
 -- RLS: enable on every user-facing table.
 do $$ declare t text; begin
-  foreach t in array array['profiles','lobbies','lobby_members','lobby_invites','games','game_participants','game_approvals','debts','debt_confirmations','weekly_settlements','payments','payment_confirmations','payment_allocations'] loop
+  foreach t in array array['profiles','lobbies','lobby_members','lobby_invites','game_results','debts','weekly_settlements','payments','payment_confirmations','payment_allocations'] loop
     execute format('alter table public.%I enable row level security',t);
   end loop;
 end $$;
 
-create policy profile_read_self on public.profiles for select using(id=auth.uid() or exists (select 1 from public.lobby_members mine join public.lobby_members theirs on theirs.lobby_id=mine.lobby_id where mine.user_id=auth.uid() and mine.left_at is null and theirs.user_id=profiles.id and theirs.left_at is null) or exists (select 1 from public.game_participants mine join public.game_participants theirs on theirs.game_id=mine.game_id where mine.user_id=auth.uid() and theirs.user_id=profiles.id));
+create policy profile_read_self on public.profiles for select using(
+  id=auth.uid()
+  or exists (select 1 from public.lobby_members mine join public.lobby_members theirs on theirs.lobby_id=mine.lobby_id
+             where mine.user_id=auth.uid() and mine.left_at is null and theirs.user_id=profiles.id and theirs.left_at is null)
+  or public.shares_result_with(profiles.id));
 create policy profile_update_self on public.profiles for update using(id=auth.uid()) with check(id=auth.uid());
 create policy lobby_read_members on public.lobbies for select using(public.is_lobby_member(id));
 create policy lobby_create_auth on public.lobbies for insert with check(created_by=auth.uid());
 create policy lobby_update_admin on public.lobbies for update using(public.is_lobby_admin(id)) with check(public.is_lobby_admin(id));
 create policy member_read_lobby on public.lobby_members for select using(public.is_lobby_member(lobby_id));
 create policy member_admin_manage on public.lobby_members for all using(public.is_lobby_admin(lobby_id)) with check(public.is_lobby_admin(lobby_id));
-create policy member_join_self on public.lobby_members for insert with check(user_id=auth.uid() and role='member');
+-- Joining must go through a trusted invite-redemption RPC (still to be written),
+-- so there is deliberately no self-insert policy on lobby_members.
 create policy invite_admin_manage on public.lobby_invites for all using(public.is_lobby_admin(lobby_id)) with check(public.is_lobby_admin(lobby_id));
-create policy game_read_participant_or_admin on public.games for select using(public.is_game_participant(id) or public.is_lobby_admin(lobby_id));
-create policy game_insert_member on public.games for insert with check(public.is_lobby_member(lobby_id) and submitted_by=auth.uid());
-create policy game_update_admin_only on public.games for update using(public.is_lobby_admin(lobby_id)) with check(public.is_lobby_admin(lobby_id));
-create policy game_participant_read on public.game_participants for select using(public.is_game_participant(game_id) or exists(select 1 from public.games g where g.id=game_id and public.is_lobby_admin(g.lobby_id)));
-create policy game_participant_insert_submitter on public.game_participants for insert with check(exists(select 1 from public.games g where g.id=game_id and g.submitted_by=auth.uid() and public.is_lobby_member(g.lobby_id)));
-create policy game_approval_read_participants on public.game_approvals for select using(public.is_game_participant(game_id));
+-- Results (and their amounts) are private to the two players. The lobby moderator
+-- can also see disputed results in their lobby, so disputes can be resolved.
+create policy result_read_parties on public.game_results for select using(auth.uid() in (recorded_by,opponent_id));
+create policy result_read_admin_disputes on public.game_results for select using(status='disputed' and public.is_lobby_admin(lobby_id));
 create policy debt_read_parties_only on public.debts for select using(auth.uid() in (debtor_id,creditor_id));
-create policy debt_confirmation_read_parties on public.debt_confirmations for select using(public.is_debt_party(debt_id));
 create policy weekly_settlement_self on public.weekly_settlements for all using(user_id=auth.uid()) with check(user_id=auth.uid());
 create policy payment_read_parties on public.payments for select using(auth.uid() in (payer_id,payee_id));
-create policy payment_create_payer on public.payments for insert with check(payer_id=auth.uid());
+create policy payment_create_payer on public.payments for insert with check(payer_id=auth.uid() and status='awaiting_confirmation');
 create policy payment_confirmation_read_parties on public.payment_confirmations for select using(public.is_payment_party(payment_id));
 create policy payment_allocation_read_debt_parties on public.payment_allocations for select using(public.is_debt_party(debt_id) and public.is_payment_party(payment_id));
 
--- Writes to approvals, debt confirmations, payment confirmations, allocations,
--- and payment/debt balances should be exposed through validated RPCs only.
-revoke insert, update, delete on public.games from anon, authenticated;
-revoke insert, update, delete on public.game_participants from anon, authenticated;
-revoke insert, update, delete on public.game_approvals from anon, authenticated;
-revoke insert, update, delete on public.debt_confirmations from anon, authenticated;
+-- Results, debts, confirmations and allocations are written only through the
+-- validated RPCs above (and payment RPCs still to be written).
+revoke insert, update, delete on public.game_results from anon, authenticated;
+revoke insert, update, delete on public.debts from anon, authenticated;
 revoke insert, update, delete on public.payment_confirmations from anon, authenticated;
 revoke insert, update, delete on public.payment_allocations from anon, authenticated;
-revoke update, delete on public.debts from anon, authenticated;
 revoke update, delete on public.payments from anon, authenticated;
-grant execute on function public.create_game(uuid,date,uuid,integer,integer,uuid[]) to authenticated;
-grant execute on function public.approve_game(uuid) to authenticated;
-grant execute on function public.confirm_debt(uuid,boolean,text) to authenticated;
+revoke execute on function public.record_results(uuid,date,jsonb) from public, anon;
+revoke execute on function public.confirm_result(uuid) from public, anon;
+revoke execute on function public.dispute_result(uuid,text) from public, anon;
+revoke execute on function public.withdraw_result(uuid) from public, anon;
+grant execute on function public.record_results(uuid,date,jsonb) to authenticated;
+grant execute on function public.confirm_result(uuid) to authenticated;
+grant execute on function public.dispute_result(uuid,text) to authenticated;
+grant execute on function public.withdraw_result(uuid) to authenticated;
