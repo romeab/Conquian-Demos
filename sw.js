@@ -1,5 +1,5 @@
 // Network-first so installed copies pick up new versions; the cache is only an offline fallback.
-const CACHE='conquian-ledger-v2';
+const CACHE='conquian-ledger-v3';
 const FILES=['./','./index.html','./manifest.webmanifest'];
 self.addEventListener('install',e=>{self.skipWaiting();e.waitUntil(caches.open(CACHE).then(c=>c.addAll(FILES)))});
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));
