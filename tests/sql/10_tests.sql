@@ -184,11 +184,88 @@ select t.ok((select array_agg(display_name order by rank) from public.weekly_lea
 select t.ok((select count(*) from public.game_results where id=(select v from t.ids where k='fam2'))=0, 'but still cannot read the Ben–Carlos result itself');
 reset role;
 
+-- ---------- tap the winner: one scorekeeper per lobby ----------
+set role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-00000000000b',false);
+select t.ok(public.lobby_scorekeeper('10000000-0000-0000-0000-000000000001')='00000000-0000-0000-0000-00000000000a', 'lobby creator is the default scorekeeper');
+select t.err($q$select public.record_table_win('10000000-0000-0000-0000-000000000001',array['00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000000b']::uuid[],'00000000-0000-0000-0000-00000000000b',200,0)$q$,'Only the scorekeeper','a member who is not the scorekeeper cannot record');
+select t.err($q$select public.set_scorekeeper('10000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-00000000000b')$q$,'Only the scorekeeper or a lobby admin','a plain member cannot take over scorekeeping');
+reset role;
+set role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-00000000000a',false);
+-- $4 game, 1 viejito, Alex + Ben + Carlos seated, Ben wins → Alex and Carlos each owe Ben $8
+insert into t.ids values('tg1', public.record_table_win('10000000-0000-0000-0000-000000000001',array['00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000000b','00000000-0000-0000-0000-00000000000c']::uuid[],'00000000-0000-0000-0000-00000000000b',400,1));
+select t.ok((select status='approved' and amount_cents=800 and winner_id='00000000-0000-0000-0000-00000000000b' from public.table_games where id=(select v from t.ids where k='tg1')), 'one tap records an approved $8 game');
+select t.ok((select played_on from public.table_games where id=(select v from t.ids where k='tg1'))=(now() at time zone 'America/Chicago')::date, 'game dated today in Texas time');
+select t.ok((select count(*) from public.table_game_players where game_id=(select v from t.ids where k='tg1'))=3, 'three players seated');
+reset role;
+select t.ok((select array_agg(debtor_id order by debtor_id) from public.debts where table_game_id=(select v from t.ids where k='tg1'))=array['00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000000c']::uuid[]
+  and (select bool_and(creditor_id='00000000-0000-0000-0000-00000000000b' and original_cents=800 and remaining_cents=800 and status='confirmed') from public.debts where table_game_id=(select v from t.ids where k='tg1')), 'each loser owes the winner $8 at once, no confirmation step');
+set role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-00000000000a',false);
+select t.err($q$select public.record_table_win('10000000-0000-0000-0000-000000000001',array['00000000-0000-0000-0000-00000000000a']::uuid[],'00000000-0000-0000-0000-00000000000a',200,0)$q$,'Seat 2 to 4','one player is not a table');
+select t.err($q$select public.record_table_win('10000000-0000-0000-0000-000000000001',array['00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000000b','00000000-0000-0000-0000-00000000000c','00000000-0000-0000-0000-00000000000d','00000000-0000-0000-0000-00000000000e']::uuid[],'00000000-0000-0000-0000-00000000000a',200,0)$q$,'Seat 2 to 4','five players are too many');
+select t.err($q$select public.record_table_win('10000000-0000-0000-0000-000000000001',array['00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000000a']::uuid[],'00000000-0000-0000-0000-00000000000a',200,0)$q$,'only once','a player cannot be seated twice');
+select t.err($q$select public.record_table_win('10000000-0000-0000-0000-000000000001',array['00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000000b']::uuid[],'00000000-0000-0000-0000-00000000000c',200,0)$q$,'winner must be seated','the winner must be at the table');
+select t.err($q$select public.record_table_win('10000000-0000-0000-0000-000000000001',array['00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000000e']::uuid[],'00000000-0000-0000-0000-00000000000a',200,0)$q$,'active member','outsiders cannot be seated');
+select t.err($q$select public.record_table_win('10000000-0000-0000-0000-000000000001',array['00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000000b']::uuid[],'00000000-0000-0000-0000-00000000000a',300,0)$q$,'Game amount','game amount in $2 steps');
+select t.err($q$select public.record_table_win('10000000-0000-0000-0000-000000000001',array['00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000000b']::uuid[],'00000000-0000-0000-0000-00000000000a',200,4)$q$,'Viejito','viejito 0–3');
+select t.err($q$insert into public.table_games(lobby_id,played_on,recorded_by,winner_id,base_cents) values('10000000-0000-0000-0000-000000000001',current_date,'00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000000a',200)$q$,'permission denied','games cannot be written directly');
+select t.err($q$update public.lobbies set scorekeeper_id='00000000-0000-0000-0000-00000000000b' where id='10000000-0000-0000-0000-000000000001'$q$,'permission denied','scorekeeper cannot be changed by a direct update');
+update public.lobbies set name='Friday Nights' where id='10000000-0000-0000-0000-000000000001';
+select t.ok((select name from public.lobbies where id='10000000-0000-0000-0000-000000000001')='Friday Nights', 'admin can still rename the lobby');
+-- Leaderboard now: Ben +28 (won 28), Alex +4, Carlos −8, Diego −24
+select t.ok((select array_agg(player_id order by rank) from public.weekly_leaderboard('10000000-0000-0000-0000-000000000001',date_trunc('week',current_date)::date))=array['00000000-0000-0000-0000-00000000000b','00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000000c','00000000-0000-0000-0000-00000000000d']::uuid[], 'leaderboard counts tap-the-winner games');
+reset role;
+set role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-00000000000d',false);
+select t.ok((select count(*) from public.table_games where id=(select v from t.ids where k='tg1'))=1 and (select count(*) from public.table_game_players where game_id=(select v from t.ids where k='tg1'))=3, 'every lobby member can see the table game');
+select t.ok((select count(*) from public.debts where table_game_id=(select v from t.ids where k='tg1'))=0, 'but not other players'' debts from it');
+reset role;
+set role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-00000000000e',false);
+select t.ok((select count(*) from public.table_games)=0, 'outsiders see no table games');
+reset role;
+-- undo
+set role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-00000000000b',false);
+select t.err($q$select public.undo_table_win((select v from t.ids where k='tg1'))$q$,'Only the scorekeeper who recorded','only the scorekeeper can undo');
+reset role;
+set role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-00000000000a',false);
+select public.undo_table_win((select v from t.ids where k='tg1'));
+select t.ok((select status from public.table_games where id=(select v from t.ids where k='tg1'))='withdrawn', 'undo marks the game withdrawn');
+select t.err($q$select public.undo_table_win((select v from t.ids where k='tg1'))$q$,'already undone','a game is undone only once');
+select t.ok((select array_agg(player_id order by rank) from public.weekly_leaderboard('10000000-0000-0000-0000-000000000001',date_trunc('week',current_date)::date))=array['00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000000b','00000000-0000-0000-0000-00000000000d']::uuid[], 'undone game leaves the leaderboard');
+reset role;
+select t.ok((select count(*) from public.debts where table_game_id=(select v from t.ids where k='tg1'))=0, 'undo removes its debts');
+-- a reset blocks undo
+set role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-00000000000a',false);
+insert into t.ids values('tg2', public.record_table_win('10000000-0000-0000-0000-000000000001',array['00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000000b']::uuid[],'00000000-0000-0000-0000-00000000000a',200,0));
+reset role;
+set role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-00000000000b',false);
+select public.reset_my_balances();
+reset role;
+set role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-00000000000a',false);
+select t.err($q$select public.undo_table_win((select v from t.ids where k='tg2'))$q$,'cannot be undone','a game whose debt was reset cannot be undone');
+-- hand over
+select t.err($q$select public.set_scorekeeper('10000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-00000000000e')$q$,'active member','the scorekeeper must be a lobby member');
+select public.set_scorekeeper('10000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-00000000000c');
+select t.ok(public.lobby_scorekeeper('10000000-0000-0000-0000-000000000001')='00000000-0000-0000-0000-00000000000c', 'scorekeeping handed over to Carlos');
+select t.err($q$select public.record_table_win('10000000-0000-0000-0000-000000000001',array['00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000000b']::uuid[],'00000000-0000-0000-0000-00000000000a',200,0)$q$,'Only the scorekeeper','the old scorekeeper can no longer record');
+reset role;
+set role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-00000000000c',false);
+insert into t.ids values('tg3', public.record_table_win('10000000-0000-0000-0000-000000000001',array['00000000-0000-0000-0000-00000000000c','00000000-0000-0000-0000-00000000000d']::uuid[],'00000000-0000-0000-0000-00000000000c',200,0));
+select t.ok((select recorded_by from public.table_games where id=(select v from t.ids where k='tg3'))='00000000-0000-0000-0000-00000000000c', 'the new scorekeeper records');
+reset role;
+set role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-00000000000a',false);
+select public.set_scorekeeper('10000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-00000000000a');
+select t.ok(public.lobby_scorekeeper('10000000-0000-0000-0000-000000000001')='00000000-0000-0000-0000-00000000000a', 'an admin can take scorekeeping back');
+reset role;
+set role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-00000000000c',false);
+select t.err($q$select public.undo_table_win((select v from t.ids where k='tg3'))$q$,'Only the scorekeeper who recorded','a former scorekeeper cannot undo');
+reset role;
+
 -- anon can do nothing
 set role anon; select set_config('request.jwt.claim.sub','',false);
 select t.err($q$select public.record_results('10000000-0000-0000-0000-000000000001',current_date,'[{"opponent":"00000000-0000-0000-0000-00000000000b","result":"won","base_cents":200,"viejito":0}]')$q$,'permission denied','signed-out users cannot record');
 select t.ok((select count(*) from public.game_results)=0, 'signed-out users see no results');
 select t.err($q$select public.reset_my_balances()$q$,'permission denied','signed-out users cannot reset balances');
 select t.err($q$select * from public.weekly_leaderboard('10000000-0000-0000-0000-000000000001')$q$,'permission denied','signed-out users cannot read leaderboards');
+select t.err($q$select public.record_table_win('10000000-0000-0000-0000-000000000001',array['00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000000b']::uuid[],'00000000-0000-0000-0000-00000000000a',200,0)$q$,'permission denied','signed-out users cannot record table games');
+select t.ok((select count(*) from public.table_games)=0, 'signed-out users see no table games');
 reset role;
 \echo ALL TESTS PASSED

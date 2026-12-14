@@ -44,6 +44,10 @@ await supabase.rpc('withdraw_result', { p_result: id });            // recorder 
 | `withdraw_result(result)` | The recorder | `pending/disputed → withdrawn` |
 | `reset_my_balances()` | Any signed-in player | "All paid · Reset balances": sets the caller's own open debts to $0, marks them paid today, logs the reset. Other players' debts and game results are untouched |
 | `weekly_leaderboard(lobby, week_start?)` | Active lobby member | Rank and player for the week (Mon–Sun, default: this week, Texas time), by net money won; no amounts returned |
+| `lobby_scorekeeper(lobby)` | Signed-in player | The lobby's one scorekeeper: the chosen member, else the creator, else the first admin |
+| `set_scorekeeper(lobby, user)` | Scorekeeper or lobby admin | Hands scorekeeping to another active member |
+| `record_table_win(lobby, players[], winner, base_cents, viejito)` | Scorekeeper only | Tap the winner: 2–4 seated members; each other seated player owes the winner base × (1 + viejito) right away, no confirmation step. Dated today, Texas time |
+| `undo_table_win(game)` | The scorekeeper who recorded it | Removes the game's debts while none has been paid, reset or allocated |
 
 Direct inserts/updates on `game_results` and `debts` are blocked; these RPCs are the only write path.
 
@@ -55,7 +59,7 @@ Direct inserts/updates on `game_results` and `debts` are blocked; these RPCs are
 - Still to build: invite redemption, leave/remove member, moderator transfer, delegated access + audit tables, dispute corrections (`correction_of`), payment RPCs, weekly snapshots, leaderboard functions that return ranks without amounts, notifications, rate limits, and backups.
 
 ## Testing the SQL locally
-`tests/sql/` has a small stand-in for Supabase's `auth` schema and roles plus 65 checks (math, validation, who can confirm, privacy). With a local PostgreSQL 15+:
+`tests/sql/` has a small stand-in for Supabase's `auth` schema and roles plus 101 checks (math, validation, who can confirm, who can record, privacy). With a local PostgreSQL 15+:
 ```sh
 createdb cq_test
 psql -d cq_test -f tests/sql/00_mock_supabase.sql

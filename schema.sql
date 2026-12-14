@@ -11,6 +11,13 @@
 --   Example: $4 game with 2 viejitos → $12.
 --   Only the opponent can confirm or dispute. Confirming creates exactly one debt
 --   for that pair; nothing waits on any other result.
+--
+-- Transaction model (tap the winner, exploration branch):
+--   Each lobby has ONE scorekeeper (default: the lobby creator, else the longest-standing
+--   admin). Only the scorekeeper records games: they seat 2–4 members and tap the winner.
+--   Every other seated player owes the winner amount_cents right away: no per-player
+--   confirmation (product owner, Dec 14, 2026). The scorekeeper can undo a game they
+--   recorded while none of its debts has been paid or reset.
 create extension if not exists pgcrypto;
 
 create type public.lobby_role as enum ('admin','member');
@@ -28,6 +35,7 @@ create table public.lobbies (
   id uuid primary key default gen_random_uuid(),
   name text not null check (length(trim(name)) between 1 and 80),
   created_by uuid not null references public.profiles(id),
+  scorekeeper_id uuid references public.profiles(id),   -- null = default (see lobby_scorekeeper)
   created_at timestamptz not null default now()
 );
 create table public.lobby_members (
@@ -84,10 +92,32 @@ create table public.game_results (
   check((winner_id = recorded_by and loser_id = opponent_id) or (winner_id = opponent_id and loser_id = recorded_by))
 );
 
--- A debt exists only once both players have agreed on a result.
+-- Tap-the-winner games: one row per game recorded by the lobby's scorekeeper.
+create table public.table_games (
+  id uuid primary key default gen_random_uuid(),
+  lobby_id uuid not null references public.lobbies(id),
+  played_on date not null,
+  recorded_by uuid not null references public.profiles(id),
+  winner_id uuid not null references public.profiles(id),
+  base_cents integer not null check(base_cents between 200 and 10000 and base_cents % 200 = 0),
+  viejito integer not null default 0 check(viejito between 0 and 3),
+  amount_cents integer generated always as (base_cents * (1 + viejito)) stored,  -- paid by EACH loser
+  status public.result_status not null default 'approved' check(status in ('approved','withdrawn')),
+  created_at timestamptz not null default now(),
+  withdrawn_at timestamptz
+);
+create table public.table_game_players (
+  game_id uuid not null references public.table_games(id) on delete cascade,
+  user_id uuid not null references public.profiles(id),
+  primary key (game_id,user_id)
+);
+
+-- A debt comes from exactly one source: a one-on-one result both players agreed on,
+-- or a tap-the-winner game (one debt per loser).
 create table public.debts (
   id uuid primary key default gen_random_uuid(),
-  result_id uuid not null unique references public.game_results(id),
+  result_id uuid unique references public.game_results(id),
+  table_game_id uuid references public.table_games(id),
   lobby_id uuid not null references public.lobbies(id),
   debtor_id uuid not null references public.profiles(id),
   creditor_id uuid not null references public.profiles(id),
@@ -97,7 +127,9 @@ create table public.debts (
   confirmed_at timestamptz not null default now(),
   paid_on date,            -- set when a balance reset marks this debt paid
   created_at timestamptz not null default now(),
-  check(debtor_id <> creditor_id)
+  check(debtor_id <> creditor_id),
+  check(num_nonnulls(result_id,table_game_id) = 1),
+  unique(table_game_id,debtor_id)
 );
 
 -- "All paid · Reset balances": each player resets only their own balances
@@ -294,6 +326,13 @@ begin
     union all
     select r.loser_id, 0, r.amount_cents from public.game_results r
      where r.lobby_id=p_lobby and r.status='approved' and r.played_on between v_from and v_from+6
+    union all
+    -- tap-the-winner: the winner collects from every other seated player
+    select tp.user_id,
+           case when tp.user_id=g.winner_id then g.amount_cents*(select count(*)-1 from public.table_game_players x where x.game_id=g.id) else 0 end,
+           case when tp.user_id=g.winner_id then 0 else g.amount_cents end
+      from public.table_games g join public.table_game_players tp on tp.game_id=g.id
+     where g.lobby_id=p_lobby and g.status='approved' and g.played_on between v_from and v_from+6
   ), totals as (
     select uid, sum(won)-sum(lost) as net, sum(won) as won from moves group by uid
   )
@@ -302,9 +341,81 @@ begin
    order by 1, 3;
 end; $$;
 
+-- ---------- Tap the winner: one scorekeeper per lobby ----------
+-- The scorekeeper: the chosen member if still active, else the creator if still active,
+-- else the admin who joined first.
+create or replace function public.lobby_scorekeeper(p_lobby uuid)
+returns uuid language sql stable security definer set search_path = '' as $$
+  select coalesce(
+    (select l.scorekeeper_id from public.lobbies l join public.lobby_members m on m.lobby_id=l.id and m.user_id=l.scorekeeper_id and m.left_at is null where l.id=p_lobby),
+    (select l.created_by from public.lobbies l join public.lobby_members m on m.lobby_id=l.id and m.user_id=l.created_by and m.left_at is null where l.id=p_lobby),
+    (select m.user_id from public.lobby_members m where m.lobby_id=p_lobby and m.role='admin' and m.left_at is null order by m.joined_at, m.user_id limit 1));
+$$;
+
+-- Hand over scorekeeping. Allowed for the current scorekeeper or a lobby admin.
+create or replace function public.set_scorekeeper(p_lobby uuid, p_user uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if auth.uid() is null then raise exception 'Sign in required'; end if;
+  if public.lobby_scorekeeper(p_lobby) is distinct from auth.uid() and not public.is_lobby_admin(p_lobby) then
+    raise exception 'Only the scorekeeper or a lobby admin can hand over scorekeeping';
+  end if;
+  if not exists(select 1 from public.lobby_members m where m.lobby_id=p_lobby and m.user_id=p_user and m.left_at is null) then
+    raise exception 'The new scorekeeper must be an active member of this lobby';
+  end if;
+  update public.lobbies set scorekeeper_id=p_user where id=p_lobby;
+end; $$;
+
+-- The scorekeeper records one game: 2–4 seated members, one winner.
+-- Each other seated player owes the winner base × (1 + viejito) at once.
+-- Dated today in Texas time (weeks reset Monday 12:00 AM America/Chicago). Returns the game id.
+create or replace function public.record_table_win(p_lobby uuid, p_players uuid[], p_winner uuid, p_base_cents integer, p_viejito integer default 0)
+returns uuid language plpgsql security definer set search_path = '' as $$
+declare v_me uuid := auth.uid(); v_game uuid; v_n integer;
+begin
+  if v_me is null then raise exception 'Sign in required'; end if;
+  if public.lobby_scorekeeper(p_lobby) is distinct from v_me then raise exception 'Only the scorekeeper can record games in this lobby'; end if;
+  v_n := coalesce(array_length(p_players,1),0);
+  if v_n < 2 or v_n > 4 then raise exception 'Seat 2 to 4 players'; end if;
+  if (select count(distinct x) from unnest(p_players) x where x is not null) <> v_n then raise exception 'Each player may be seated only once'; end if;
+  if p_winner is null or not (p_winner = any(p_players)) then raise exception 'The winner must be seated at the table'; end if;
+  if (select count(*) from public.lobby_members m where m.lobby_id=p_lobby and m.left_at is null and m.user_id = any(p_players)) <> v_n then
+    raise exception 'Every seated player must be an active member of this lobby';
+  end if;
+  if p_base_cents is null or p_base_cents < 200 or p_base_cents > 10000 or p_base_cents % 200 <> 0 then raise exception 'Game amount must be $2–$100 in $2 steps'; end if;
+  if p_viejito is null or p_viejito not between 0 and 3 then raise exception 'Viejito must be 0–3'; end if;
+  insert into public.table_games(lobby_id,played_on,recorded_by,winner_id,base_cents,viejito)
+  values(p_lobby,(now() at time zone 'America/Chicago')::date,v_me,p_winner,p_base_cents,p_viejito)
+  returning id into v_game;
+  insert into public.table_game_players(game_id,user_id) select v_game, x from unnest(p_players) x;
+  insert into public.debts(table_game_id,lobby_id,debtor_id,creditor_id,original_cents,remaining_cents)
+  select v_game,p_lobby,x,p_winner,g.amount_cents,g.amount_cents
+    from unnest(p_players) x cross join public.table_games g where g.id=v_game and x<>p_winner;
+  return v_game;
+end; $$;
+
+-- Undo a game. Only the current scorekeeper, only a game they recorded, and only while
+-- none of its debts has been paid, reset or allocated to a payment.
+create or replace function public.undo_table_win(p_game uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+declare v public.table_games%rowtype;
+begin
+  select * into v from public.table_games where id=p_game for update;
+  if not found or v.recorded_by is distinct from auth.uid() or public.lobby_scorekeeper(v.lobby_id) is distinct from auth.uid() then
+    raise exception 'Only the scorekeeper who recorded this game can undo it';
+  end if;
+  if v.status <> 'approved' then raise exception 'This game was already undone'; end if;
+  if exists(select 1 from public.debts d where d.table_game_id=p_game and (d.remaining_cents<>d.original_cents or d.paid_on is not null))
+     or exists(select 1 from public.payment_allocations a join public.debts d on d.id=a.debt_id where d.table_game_id=p_game) then
+    raise exception 'A payment or reset already touched this game, so it cannot be undone';
+  end if;
+  delete from public.debts where table_game_id=p_game;
+  update public.table_games set status='withdrawn', withdrawn_at=now() where id=p_game;
+end; $$;
+
 -- RLS: enable on every user-facing table.
 do $$ declare t text; begin
-  foreach t in array array['profiles','lobbies','lobby_members','lobby_invites','game_results','debts','balance_resets','payments','payment_confirmations','payment_allocations'] loop
+  foreach t in array array['profiles','lobbies','lobby_members','lobby_invites','game_results','table_games','table_game_players','debts','balance_resets','payments','payment_confirmations','payment_allocations'] loop
     execute format('alter table public.%I enable row level security',t);
   end loop;
 end $$;
@@ -327,6 +438,10 @@ create policy invite_admin_manage on public.lobby_invites for all using(public.i
 -- can also see disputed results in their lobby, so disputes can be resolved.
 create policy result_read_parties on public.game_results for select using(auth.uid() in (recorded_by,opponent_id));
 create policy result_read_admin_disputes on public.game_results for select using(status='disputed' and public.is_lobby_admin(lobby_id));
+-- Tap-the-winner games are shared with the whole lobby (the lobby activity list).
+create policy table_game_read_members on public.table_games for select using(public.is_lobby_member(lobby_id));
+create policy table_game_player_read_members on public.table_game_players for select using(
+  exists(select 1 from public.table_games g where g.id=game_id and public.is_lobby_member(g.lobby_id)));
 create policy debt_read_parties_only on public.debts for select using(auth.uid() in (debtor_id,creditor_id));
 create policy balance_reset_read_self on public.balance_resets for select using(user_id=auth.uid());
 create policy payment_read_parties on public.payments for select using(auth.uid() in (payer_id,payee_id));
@@ -338,6 +453,11 @@ create policy payment_allocation_read_debt_parties on public.payment_allocations
 -- validated RPCs above (and payment RPCs still to be written).
 revoke insert, update, delete on public.game_results from anon, authenticated;
 revoke insert, update, delete on public.debts from anon, authenticated;
+revoke insert, update, delete on public.table_games from anon, authenticated;
+revoke insert, update, delete on public.table_game_players from anon, authenticated;
+-- Admins may rename a lobby; scorekeeper_id changes only through set_scorekeeper.
+revoke update on public.lobbies from anon, authenticated;
+grant update(name) on public.lobbies to authenticated;
 revoke insert, update, delete on public.balance_resets from anon, authenticated;
 revoke insert, update, delete on public.payment_confirmations from anon, authenticated;
 revoke insert, update, delete on public.payment_allocations from anon, authenticated;
@@ -354,3 +474,11 @@ revoke execute on function public.reset_my_balances() from public, anon;
 grant execute on function public.reset_my_balances() to authenticated;
 revoke execute on function public.weekly_leaderboard(uuid,date) from public, anon;
 grant execute on function public.weekly_leaderboard(uuid,date) to authenticated;
+revoke execute on function public.lobby_scorekeeper(uuid) from public, anon;
+grant execute on function public.lobby_scorekeeper(uuid) to authenticated;
+revoke execute on function public.set_scorekeeper(uuid,uuid) from public, anon;
+grant execute on function public.set_scorekeeper(uuid,uuid) to authenticated;
+revoke execute on function public.record_table_win(uuid,uuid[],uuid,integer,integer) from public, anon;
+grant execute on function public.record_table_win(uuid,uuid[],uuid,integer,integer) to authenticated;
+revoke execute on function public.undo_table_win(uuid) from public, anon;
+grant execute on function public.undo_table_win(uuid) to authenticated;
