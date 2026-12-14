@@ -95,8 +95,19 @@ create table public.debts (
   remaining_cents integer not null check(remaining_cents >= 0 and remaining_cents <= original_cents),
   status public.debt_status not null default 'confirmed',
   confirmed_at timestamptz not null default now(),
+  paid_on date,            -- set when a balance reset marks this debt paid
   created_at timestamptz not null default now(),
   check(debtor_id <> creditor_id)
+);
+
+-- "All paid · Reset balances": each player resets only their own balances
+-- (product owner, Dec 14, 2026). One row per reset, visible to that player.
+create table public.balance_resets (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles(id),
+  reset_on date not null default current_date,
+  debts_cleared integer not null default 0,
+  created_at timestamptz not null default now()
 );
 
 create table public.weekly_settlements (
@@ -260,9 +271,24 @@ begin
   update public.game_results set status='withdrawn',decided_at=now() where id=p_result;
 end; $$;
 
+-- Everyone has paid outside the app: the caller's open balances go to $0.
+-- Only debts where the caller is debtor or creditor are touched; records are kept, marked paid today.
+-- Game results (and so YTD stats) are not changed. Returns the number of debts cleared.
+create or replace function public.reset_my_balances()
+returns integer language plpgsql security definer set search_path = '' as $$
+declare v_me uuid := auth.uid(); v_count integer;
+begin
+  if v_me is null then raise exception 'Sign in required'; end if;
+  update public.debts set remaining_cents=0, paid_on=current_date
+   where status='confirmed' and remaining_cents>0 and v_me in (debtor_id,creditor_id);
+  get diagnostics v_count = row_count;
+  insert into public.balance_resets(user_id,debts_cleared) values(v_me,v_count);
+  return v_count;
+end; $$;
+
 -- RLS: enable on every user-facing table.
 do $$ declare t text; begin
-  foreach t in array array['profiles','lobbies','lobby_members','lobby_invites','game_results','debts','weekly_settlements','payments','payment_confirmations','payment_allocations'] loop
+  foreach t in array array['profiles','lobbies','lobby_members','lobby_invites','game_results','debts','balance_resets','weekly_settlements','payments','payment_confirmations','payment_allocations'] loop
     execute format('alter table public.%I enable row level security',t);
   end loop;
 end $$;
@@ -286,6 +312,7 @@ create policy invite_admin_manage on public.lobby_invites for all using(public.i
 create policy result_read_parties on public.game_results for select using(auth.uid() in (recorded_by,opponent_id));
 create policy result_read_admin_disputes on public.game_results for select using(status='disputed' and public.is_lobby_admin(lobby_id));
 create policy debt_read_parties_only on public.debts for select using(auth.uid() in (debtor_id,creditor_id));
+create policy balance_reset_read_self on public.balance_resets for select using(user_id=auth.uid());
 create policy weekly_settlement_self on public.weekly_settlements for all using(user_id=auth.uid()) with check(user_id=auth.uid());
 create policy payment_read_parties on public.payments for select using(auth.uid() in (payer_id,payee_id));
 create policy payment_create_payer on public.payments for insert with check(payer_id=auth.uid() and status='awaiting_confirmation');
@@ -296,6 +323,7 @@ create policy payment_allocation_read_debt_parties on public.payment_allocations
 -- validated RPCs above (and payment RPCs still to be written).
 revoke insert, update, delete on public.game_results from anon, authenticated;
 revoke insert, update, delete on public.debts from anon, authenticated;
+revoke insert, update, delete on public.balance_resets from anon, authenticated;
 revoke insert, update, delete on public.payment_confirmations from anon, authenticated;
 revoke insert, update, delete on public.payment_allocations from anon, authenticated;
 revoke update, delete on public.payments from anon, authenticated;
@@ -307,3 +335,5 @@ grant execute on function public.record_results(uuid,date,jsonb) to authenticate
 grant execute on function public.confirm_result(uuid) to authenticated;
 grant execute on function public.dispute_result(uuid,text) to authenticated;
 grant execute on function public.withdraw_result(uuid) to authenticated;
+revoke execute on function public.reset_my_balances() from public, anon;
+grant execute on function public.reset_my_balances() to authenticated;
