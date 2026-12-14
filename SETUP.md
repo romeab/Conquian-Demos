@@ -62,6 +62,15 @@ psql -d cq_test -f schema.sql
 psql -d cq_test -f tests/sql/10_tests.sql   # stops at the first FAIL; ends with "ALL TESTS PASSED"
 ```
 
+## Testing the app in a browser
+`tests/browser/` has 99 checks that drive the demo app (`index.html`) in headless Chromium at iPhone size (390×844): result entry, copy-on-win, the one-player LOST rule, confirm/dispute/withdraw, the Overview balance and YTD chart, My debts, and the balance reset. With Python 3:
+```sh
+pip install playwright && playwright install chromium
+tests/browser/run_all.sh            # ends with "ALL BROWSER TESTS PASSED"
+python3 tests/browser/test_reset.py # or run one file
+```
+Screenshots go to `tests/browser/screenshots/` (not committed). Set `CHROMIUM_PATH` to use a Chrome/Chromium you already have.
+
 ## Test checklist before launch
 - 1, 2 and 3 opponents can be recorded at once; 0 or 4 are rejected.
 - A loss is recorded alone: `lost` together with any other result is rejected.
