@@ -50,7 +50,7 @@ Direct inserts/updates on `game_results` and `debts` are blocked; these RPCs are
 - Still to build: invite redemption, leave/remove member, moderator transfer, delegated access + audit tables, dispute corrections (`correction_of`), payment RPCs, weekly snapshots, leaderboard functions that return ranks without amounts, notifications, rate limits, and backups.
 
 ## Testing the SQL locally
-`tests/sql/` has a small stand-in for Supabase's `auth` schema and roles plus 46 checks (math, validation, who can confirm, privacy). With a local PostgreSQL 15+:
+`tests/sql/` has a small stand-in for Supabase's `auth` schema and roles plus 45 checks (math, validation, who can confirm, privacy). With a local PostgreSQL 15+:
 ```sh
 createdb cq_test
 psql -d cq_test -f tests/sql/00_mock_supabase.sql
